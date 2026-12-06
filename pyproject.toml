@@ -15,6 +15,9 @@ dependencies = [
 name = "cz_customize"
 version_scheme = "semver2"
 version_provider = "uv"
+version_files = [
+    "src/version.py",
+]
 tag_format = "v$version"
 bump_message = "bump: version $current_version → $new_version"
 changelog_file = "docs/changelog.rst"
@@ -90,6 +93,9 @@ unfixable = ["B"]
 
 [tool.ty.environment]
 root = [".", "src"]
+
+[tool.deptry]
+known_first_party = ["version"]
 
 [tool.deptry.package_module_name_map]
 python-consul2 = ["consul"]

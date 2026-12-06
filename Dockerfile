@@ -31,6 +31,7 @@ ARG COMMIT_SHA=""
 ARG REPO_NAME=""
 ARG REVISION_ID=""
 ARG SHORT_SHA=""
+# The tag this image is built from (vX.Y.Z or vX.Y.Z-rc.N): its version
 ARG TAG_NAME=""
 
 RUN echo BRANCH_NAME=${BRANCH_NAME} >> .env && \
@@ -39,6 +40,14 @@ RUN echo BRANCH_NAME=${BRANCH_NAME} >> .env && \
     echo REVISION_ID=${REVISION_ID} >> .env && \
     echo SHORT_SHA=${SHORT_SHA} >> .env && \
     echo TAG_NAME=${TAG_NAME} >> .env
+
+# The app doesn't load .env, so the start-up version line reads these from the environment
+ENV TAG_NAME=${TAG_NAME} \
+    COMMIT_SHA=${COMMIT_SHA}
+
+LABEL org.opencontainers.image.title="${REPO_NAME}" \
+      org.opencontainers.image.revision="${COMMIT_SHA}" \
+      org.opencontainers.image.version="${TAG_NAME}"
 
 COPY --chown=appuser:appgroup src/ src/
 COPY --chown=appuser:appgroup logs/ logs/

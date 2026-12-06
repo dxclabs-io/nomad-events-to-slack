@@ -13,6 +13,8 @@ import consul
 import nomad
 import requests
 
+from version import get_version
+
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 logging.basicConfig(level=logging.INFO)
@@ -354,6 +356,7 @@ def main() -> None:  # noqa: C901
         logger.setLevel(logging.INFO)
         logging.basicConfig(level=logging.INFO)
 
+    logger.info(get_version())
     logger.info("Start APP. Reading ENV...")
     use_consul = os.getenv("USE_CONSUL", "false")
     consul_key = str(os.getenv("CONSUL_KEY", "nomad/nomad-events-to-slack"))
