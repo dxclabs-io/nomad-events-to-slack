@@ -1,6 +1,20 @@
 CHANGELOG
 ###############
 
+v0.8.6 (2026-12-06)
+===================
+
+
+- fix: certifi 2026.11.20 security update (#47)
+- certifi 2026.7.22 -> 2026.11.20 (critical, GHSA-6q48-6c7w-9gw2), through
+uv lock and uv export. Supersedes Dependabot's #46.
+- Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+- ci: turn off Dependabot version-update PRs (#45)
+- Set every open-pull-requests-limit to 0. Security updates are already off
+in the repo settings and alerts are handled in periodic update passes, but
+version-update PRs kept coming from this file.
+- Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+
 v0.8.5 (2026-10-09)
 ===================
 
