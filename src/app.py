@@ -284,8 +284,20 @@ def format_job_events_to_slack(
     )
 
 
+def redact_hook_url(hook_url: str) -> str:
+    """The webhook URL with its path removed, for logging.
+
+    A Slack incoming webhook URL is the secret: anyone holding it can post to the
+    channel. Log only where it goes.
+    """
+    parts = urlparse(hook_url)
+    if not parts.netloc:
+        return "<no webhook>"
+    return f"{parts.scheme}://{parts.netloc}/<redacted>"
+
+
 def post_message_to_slack(hook_url: str, message: str) -> bool:
-    logger.debug("Posting message to %s:\n%s", hook_url, message)
+    logger.debug("Posting message to %s:\n%s", redact_hook_url(hook_url), message)
     if hook_url == "":
         return False
     headers = {"Content-type": "application/json"}
