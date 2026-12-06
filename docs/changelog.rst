@@ -1,6 +1,40 @@
 CHANGELOG
 ###############
 
+v0.8.7 (2026-12-06)
+===================
+
+
+- build: rc tags on PRs, images built from tags only, version at start-up (#49)
+- * build: rc tags on PRs, images built from tags only, version at start-up
+- staging-deploy-refactor.md items 1-3, as gcp-purge (dxclabs-io/gcp#85,
+#86):
+- - deploy.yaml: a non-draft PR gets a vX.Y.Z-rc.N tag on its head
+  commit; deploys wait for the tag's <repo>-push-tag build by name;
+  production ignores rc tags; deploy waits ignore update-uv-graph;
+  deploys keep the CONSUL_ROOT path (infra/nomad-events-to-slack)
+- cloudbuild.yaml passes TAG_NAME; the Dockerfile sets the OCI title,
+  revision and version labels, and TAG_NAME and COMMIT_SHA in the
+  environment, since the app doesn't load .env
+- the app logs "nomad-events-to-slack version: <tag> (<sha>)" first at
+  start-up (src/version.py, kept in step by commitizen's version_files)
+- Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+- * ci: wait on <repo>-push-tag, not gcp-purge-push-tag
+- deploy.yaml was copied from gcp-purge before dxclabs-io/gcp#86 merged,
+so both deploy jobs waited for a gcp-purge-push-tag build that never
+comes here.
+- Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+- ---------
+- Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+- ci: CI on every PR, latest-release-tag check and a release gate (#48)
+- - lint and tests run on every PR, whatever its base branch (item 5)
+- release-tag.yaml fails a PR whose branch doesn't contain the latest
+  release tag (item 8)
+- bump.yaml's release gate: no release unless the commit came from a
+  merged PR whose checks all passed (item 9)
+- Copied from gcp-purge (#84).
+- Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+
 v0.8.6 (2026-12-06)
 ===================
 
