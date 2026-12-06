@@ -20,8 +20,6 @@ env:
   COMMIT_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
   UNSAFE_BRANCH_NAME: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref_name }}
   REPO_NAME: ${{ github.event.repository.name }}
-  # The Cloud Build trigger is named for the image, gcp-purge, not the repo (gcp)
-  BUILD_TRIGGER: gcp-purge-push-tag
   # Consul root for deploys: infra/nomad-events-to-slack here (repo variable CONSUL_ROOT),
   # apps by default
   DEPLOY_PATH: ${{ vars.CONSUL_ROOT && vars.CONSUL_ROOT != 'apps' && format('{0}/{1}', vars.CONSUL_ROOT, github.event.repository.name) || github.event.repository.name }}
@@ -119,7 +117,7 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           wait-interval: 10
 
-      # The image comes from the rc tag's Cloud Build (`gcp-purge-push-tag`). Its check can
+      # The image comes from the rc tag's Cloud Build (`<repo>-push-tag`). Its check can
       # appear on the commit after the step above has finished, so wait for it by name.
       - name: Wait for the release candidate's image
         env:
@@ -129,7 +127,7 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 90); do
             run=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT_SHA}/check-runs?per_page=100" \
-              --jq '[.check_runs[] | select(.name | startswith(env.BUILD_TRIGGER))] | max_by(.id) // empty | "\(.status) \(.conclusion)"')
+              --jq '[.check_runs[] | select(.name | startswith(env.REPO_NAME + "-push-tag"))] | max_by(.id) // empty | "\(.status) \(.conclusion)"')
             case "${run}" in
               "completed success") echo "Image for v${VERSION} built"; exit 0 ;;
               completed*) echo "::error::The v${VERSION} image build failed (${run})"; exit 1 ;;
@@ -184,7 +182,7 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 90); do
             run=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT_SHA}/check-runs?per_page=100" \
-              --jq '[.check_runs[] | select(.name | startswith(env.BUILD_TRIGGER))] | max_by(.id) // empty | "\(.status) \(.conclusion)"')
+              --jq '[.check_runs[] | select(.name | startswith(env.REPO_NAME + "-push-tag"))] | max_by(.id) // empty | "\(.status) \(.conclusion)"')
             case "${run}" in
               "completed success") echo "Image for ${GITHUB_REF_NAME} built"; exit 0 ;;
               completed*) echo "::error::The ${GITHUB_REF_NAME} image build failed (${run})"; exit 1 ;;
