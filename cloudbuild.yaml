@@ -16,6 +16,10 @@ steps:
       - COMMIT_SHA=$COMMIT_SHA
       - --build-arg
       - SHORT_SHA=$SHORT_SHA
+      # Images are built from tags only (the `nomad-events-to-slack-push-tag` trigger,
+      # `^v.*$`): vX.Y.Z or a PR's vX.Y.Z-rc.N. The tag is the image's version.
+      - --build-arg
+      - TAG_NAME=$TAG_NAME
 
 substitutions:
   _BUILD_TAG: ${COMMIT_SHA}

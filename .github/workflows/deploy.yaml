@@ -1,72 +1,164 @@
 name: deploy
 
+# Every image is built from a tag by Cloud Build's `*-push-tag` trigger (`^v.*$`), so its
+# version is exactly its tag (staging-deploy-refactor.md, item 3):
+# - a non-draft PR gets a release candidate tag, vX.Y.Z-rc.N, on its head commit: the
+#   release the PR title would make, numbered from 1 for each version across PRs. The tag's
+#   build is then deployed to staging. rc tags are pushed with GITHUB_TOKEN, so they don't
+#   start this workflow's production job;
+# - merging makes the release bot push vX.Y.Z (bump.yaml); its build is deployed to
+#   production.
 on:
   push:
     tags:
       - 'v*'
+      - '!v*-rc*'
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 env:
   COMMIT_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
   UNSAFE_BRANCH_NAME: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref_name }}
+  REPO_NAME: ${{ github.event.repository.name }}
+  # Consul root for deploys: infra/nomad-events-to-slack here (repo variable CONSUL_ROOT),
+  # apps by default
+  DEPLOY_PATH: ${{ vars.CONSUL_ROOT && vars.CONSUL_ROOT != 'apps' && format('{0}/{1}', vars.CONSUL_ROOT, github.event.repository.name) || github.event.repository.name }}
 
+# wait-on-check and the check-run lookups read checks; the rc job widens this for its tag push
 permissions:
   checks: read
   actions: read
 
 jobs:
+  release_candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Tag release candidate
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && github.actor != 'dependabot[bot]'
+    # One at a time across PRs, so two can't take the same number
+    concurrency:
+      group: release-candidate
+    permissions:
+      contents: write # push the rc tag
+      checks: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT_SHA }}
+          fetch-depth: 0
+
+      - name: Fetch all tags
+        run: git fetch origin --tags --force
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install commitizen
+        run: pip install commitizen
+
+      # The release this PR would make, from its title (PRs are squash-merged with the title
+      # as the commit, so the title decides; same rules as bump_map in pyproject.toml), then
+      # the next rc number for that version. A commit that already has an rc tag (marked
+      # ready again, reopened) keeps it.
+      - name: Work out the release candidate version
+        id: version
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          existing=$(git tag --points-at "${COMMIT_SHA}" --list 'v*-rc.*' | sort -V | tail -1)
+          if [ -n "${existing}" ]; then
+            echo "${COMMIT_SHA} is already ${existing}"
+            echo "version=${existing#v}" >> "$GITHUB_OUTPUT"
+            echo "tagged=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s' "$PR_TITLE" | grep -qE '^[a-z]+(\([^)]*\))?!:'; then INCREMENT=MAJOR
+          elif printf '%s' "$PR_TITLE" | grep -qE '^feat(\([^)]*\))?:'; then INCREMENT=MINOR
+          else INCREMENT=PATCH; fi
+          NEXT=$(cz bump --get-next --yes --increment "$INCREMENT")
+          LAST=$(git tag --list "v${NEXT}-rc.*" | sed -E 's/.*-rc\.([0-9]+)$/\1/' | sort -n | tail -1)
+          echo "version=${NEXT}-rc.$(( ${LAST:-0} + 1 ))" >> "$GITHUB_OUTPUT"
+          echo "tagged=false" >> "$GITHUB_OUTPUT"
+
+      - name: Tag the release candidate
+        if: steps.version.outputs.tagged == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git tag "v${VERSION}" "${COMMIT_SHA}"
+          git push origin "v${VERSION}"
+
+      - name: Summary
+        run: echo "Release candidate \`v${{ steps.version.outputs.version }}\` on ${COMMIT_SHA}" >> "$GITHUB_STEP_SUMMARY"
+
   deploy_pr:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     name: Deploy PR on Nomad
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && github.actor != 'dependabot[bot]'
+    needs: release_candidate
     steps:
       - name: Wait for build, lint and test checks
         uses: lewagon/wait-on-check-action@v1.9.1
         with:
           ref: ${{ env.COMMIT_SHA }}
           running-workflow-name: 'Deploy PR on Nomad'
-          # Dependabot's own check runs (e.g. a failed security-update attempt) say nothing
-          # about whether this build can be deployed
-          ignore-checks: Dependabot
+          # Dependabot's own check runs (e.g. a failed security-update attempt) and GitHub's
+          # dependency graph update (update-uv-graph, which once stayed "in progress" here
+          # until the job timed out) say nothing about whether this build can be deployed
+          ignore-checks: Dependabot,update-uv-graph
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           wait-interval: 10
 
+      # The image comes from the rc tag's Cloud Build (`<repo>-push-tag`). Its check can
+      # appear on the commit after the step above has finished, so wait for it by name.
+      - name: Wait for the release candidate's image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release_candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 90); do
+            run=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT_SHA}/check-runs?per_page=100" \
+              --jq '[.check_runs[] | select(.name | startswith(env.REPO_NAME + "-push-tag"))] | max_by(.id) // empty | "\(.status) \(.conclusion)"')
+            case "${run}" in
+              "completed success") echo "Image for v${VERSION} built"; exit 0 ;;
+              completed*) echo "::error::The v${VERSION} image build failed (${run})"; exit 1 ;;
+              *) echo "Waiting for the v${VERSION} image build (${run:-not started})"; sleep 10 ;;
+            esac
+          done
+          echo "::error::Timed out waiting for the v${VERSION} image build"
+          exit 1
+
       - name: Set safe branch name
         run: |
-          export BRANCH_NAME=$(echo "${{ env.UNSAFE_BRANCH_NAME }}" | sed 's|/|-|g' | sed 's|[^a-zA-Z0-9_-]||g')
+          BRANCH_NAME=$(echo "${UNSAFE_BRANCH_NAME}" | sed 's|/|-|g' | sed 's|[^a-zA-Z0-9_-]||g')
           echo "BRANCH_NAME=$BRANCH_NAME" >> $GITHUB_ENV
 
-      - name: Set deploy path
+      # No staging job: this writes infra/nomad-events-to-slack-staging, which nothing reads
+      - name: Deploy to staging
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ vars.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          CONSUL_TOKEN: ${{ secrets.CONSUL_TOKEN }}
         run: |
-          CONSUL_ROOT="${{ vars.CONSUL_ROOT }}"
-          if [ -n "$CONSUL_ROOT" ] && [ "$CONSUL_ROOT" != "apps" ]; then
-            echo "DEPLOY_PATH=$CONSUL_ROOT/${{ github.event.repository.name }}" >> $GITHUB_ENV
-          else
-            echo "DEPLOY_PATH=${{ github.event.repository.name }}" >> $GITHUB_ENV
-          fi
-
-      - name: Debug secrets and vars
-        run: |
-          echo "BRANCH_NAME: ${BRANCH_NAME}"
-          echo "DEPLOY_PATH: ${DEPLOY_PATH}"
-          [ -n "${{ vars.CONSUL_ROOT }}" ] && echo "CONSUL_ROOT: ${{ vars.CONSUL_ROOT }}"
-          echo "CF_ACCESS_CLIENT_ID: ${CF_ACCESS_CLIENT_ID}"
-          echo "CF_ACCESS_CLIENT_SECRET is available: ${CF_ACCESS_CLIENT_SECRET:+Yes}"
-          echo "CONSUL_TOKEN is available: ${CONSUL_TOKEN:+Yes}"
-          echo "COMMIT_SHA: ${COMMIT_SHA}"
-
-      - name: Trigger Deploy PR
-        run: |
-          echo "deploying PR ${{ env.DEPLOY_PATH }} ${{ env.BRANCH_NAME }} ${{ env.COMMIT_SHA }}"
-          curl --version
-          curl --fail -o output -X PUT -H "Content-Type: text/plain" -H "CF-Access-Client-Id: ${{ vars.CF_ACCESS_CLIENT_ID}}" -H "CF-Access-Client-Secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET}}" -H "X-Consul-Token: ${{ secrets.CONSUL_TOKEN }}" --data "${{ env.COMMIT_SHA }}" "https://api.r2unit.io/v1/deploy/${{ env.DEPLOY_PATH }}/${{ env.BRANCH_NAME }}"
+          echo "deploying PR ${DEPLOY_PATH} ${BRANCH_NAME} ${COMMIT_SHA} (v${{ needs.release_candidate.outputs.version }})"
+          curl --fail-with-body -o output -X PUT -H "Content-Type: text/plain" \
+            -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
+            -H "X-Consul-Token: ${CONSUL_TOKEN}" --data "${COMMIT_SHA}" \
+            "https://api.r2unit.io/v1/deploy/${DEPLOY_PATH}/${BRANCH_NAME}" || { cat output; exit 1; }
           cat output
 
   deploy_tag:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     name: Deploy Tag on Nomad
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     steps:
@@ -75,37 +167,40 @@ jobs:
         with:
           ref: ${{ env.COMMIT_SHA }}
           running-workflow-name: 'Deploy Tag on Nomad'
-          # Dependabot's own check runs (e.g. a failed security-update attempt) say nothing
-          # about whether this build can be deployed
-          ignore-checks: Dependabot
+          # Dependabot's own check runs (e.g. a failed security-update attempt) and GitHub's
+          # dependency graph update (update-uv-graph, which once stayed "in progress" here
+          # until the job timed out) say nothing about whether this build can be deployed
+          ignore-checks: Dependabot,update-uv-graph
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           wait-interval: 10
 
-      - name: Set branch name
-        run: echo "BRANCH_NAME=master" >> $GITHUB_ENV
-
-      - name: Set deploy path
+      # As for a PR: the tag's Cloud Build check can appear after the step above
+      - name: Wait for the release's image
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          CONSUL_ROOT="${{ vars.CONSUL_ROOT }}"
-          if [ -n "$CONSUL_ROOT" ] && [ "$CONSUL_ROOT" != "apps" ]; then
-            echo "DEPLOY_PATH=$CONSUL_ROOT/${{ github.event.repository.name }}" >> $GITHUB_ENV
-          else
-            echo "DEPLOY_PATH=${{ github.event.repository.name }}" >> $GITHUB_ENV
-          fi
+          set -euo pipefail
+          for attempt in $(seq 1 90); do
+            run=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT_SHA}/check-runs?per_page=100" \
+              --jq '[.check_runs[] | select(.name | startswith(env.REPO_NAME + "-push-tag"))] | max_by(.id) // empty | "\(.status) \(.conclusion)"')
+            case "${run}" in
+              "completed success") echo "Image for ${GITHUB_REF_NAME} built"; exit 0 ;;
+              completed*) echo "::error::The ${GITHUB_REF_NAME} image build failed (${run})"; exit 1 ;;
+              *) echo "Waiting for the ${GITHUB_REF_NAME} image build (${run:-not started})"; sleep 10 ;;
+            esac
+          done
+          echo "::error::Timed out waiting for the ${GITHUB_REF_NAME} image build"
+          exit 1
 
-      - name: Debug secrets and vars
+      - name: Deploy to production
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ vars.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          CONSUL_TOKEN: ${{ secrets.CONSUL_TOKEN }}
         run: |
-          echo "BRANCH_NAME: ${BRANCH_NAME}"
-          echo "DEPLOY_PATH: ${DEPLOY_PATH}"
-          [ -n "${{ vars.CONSUL_ROOT }}" ] && echo "CONSUL_ROOT: ${{ vars.CONSUL_ROOT }}"
-          echo "CF_ACCESS_CLIENT_ID: ${CF_ACCESS_CLIENT_ID}"
-          echo "CF_ACCESS_CLIENT_SECRET is available: ${CF_ACCESS_CLIENT_SECRET:+Yes}"
-          echo "CONSUL_TOKEN is available: ${CONSUL_TOKEN:+Yes}"
-          echo "COMMIT_SHA: ${COMMIT_SHA}"
-
-      - name: Trigger Deploy Tag
-        run: |
-          echo "deploying ${{ env.DEPLOY_PATH }} ${{ env.BRANCH_NAME }} ${{ env.COMMIT_SHA }}"
-          curl --version
-          curl --fail -o output -X PUT -H "Content-Type: text/plain" -H "CF-Access-Client-Id: ${{ vars.CF_ACCESS_CLIENT_ID}}" -H "CF-Access-Client-Secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET}}" -H "X-Consul-Token: ${{ secrets.CONSUL_TOKEN }}" --data "${{ env.COMMIT_SHA }}" "https://api.r2unit.io/v1/deploy/${{ env.DEPLOY_PATH }}/${{ env.BRANCH_NAME }}"
+          echo "deploying ${DEPLOY_PATH} master ${COMMIT_SHA} (${GITHUB_REF_NAME})"
+          curl --fail-with-body -o output -X PUT -H "Content-Type: text/plain" \
+            -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
+            -H "X-Consul-Token: ${CONSUL_TOKEN}" --data "${COMMIT_SHA}" \
+            "https://api.r2unit.io/v1/deploy/${DEPLOY_PATH}/master" || { cat output; exit 1; }
           cat output

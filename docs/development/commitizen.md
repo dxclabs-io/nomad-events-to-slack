@@ -14,14 +14,34 @@ commit already starts with `bump:`, to avoid bumping the bump commit):
    level implied by their messages (see below), updates the version, writes a changelog
    entry, and creates a new commit + tag.
 3. The workflow pushes that commit and tag back to `master`.
-4. The new `v*` tag triggers `.github/workflows/deploy.yaml`, which deploys the release to
-   production on Nomad.
+4. The new `v*` tag triggers the Cloud Build `nomad-events-to-slack-push-tag` trigger, which
+   builds the image, and `.github/workflows/deploy.yaml` ("Deploy Tag on Nomad"), which
+   waits for that build and deploys it to production on Nomad
+   (`infra/nomad-events-to-slack`).
+
+Before `cz bump`, a release gate stops the release unless the commit came from a merged PR
+whose checks all passed.
 
 Because this repo squash-merges PRs, **the PR title becomes the single commit message**
 commitizen sees for the whole PR - so the PR title has to itself be a valid Conventional
 Commit (`feat: ...`, `fix: ...`, etc.). A non-conventional title means commitizen doesn't
 recognise any commit worth bumping for, and the workflow silently no-ops (no version bump,
 no tag, no error).
+
+## Release candidates and images
+
+Every image is built from a tag, by Cloud Build's `nomad-events-to-slack-push-tag` trigger
+(`^v.*$`), so an image's version is exactly its tag (`TAG_NAME` in the image's environment,
+the `org.opencontainers.image.version` label, and the `nomad-events-to-slack version:`
+start-up log line). There's no PR build trigger.
+
+- **A non-draft PR** (not Dependabot's) gets a release candidate tag on its head commit,
+  `vX.Y.Z-rc.N` (`deploy.yaml`, "Tag release candidate"). `X.Y.Z` is the release the PR
+  title would make (`feat:` minor, `!` major, anything else patch); `N` counts from 1 for
+  each version, across PRs. There's no staging job, so the rc image is built but nothing
+  runs it: test locally first.
+- **A merge** releases `vX.Y.Z` as above; its build is deployed to production. rc tags
+  never deploy to production (`deploy.yaml` ignores `v*-rc*`).
 
 ## Bump level mapping
 
