@@ -1,6 +1,15 @@
 CHANGELOG
 ###############
 
+v0.8.8 (2026-12-06)
+===================
+
+
+- fix: don't log the Slack webhook URL (#50)
+- At DEBUG, post_message_to_slack logged the full incoming-webhook URL, which
+is the secret. Log the scheme and host only.
+- Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+
 v0.8.7 (2026-12-06)
 ===================
 

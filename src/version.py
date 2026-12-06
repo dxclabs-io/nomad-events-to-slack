@@ -1,7 +1,7 @@
 import os
 
 __title__ = "nomad-events-to-slack"
-__version__ = "0.8.7"
+__version__ = "0.8.8"
 
 
 def app_version() -> str:
