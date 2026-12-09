@@ -1,6 +1,14 @@
 CHANGELOG
 ###############
 
+v0.8.9 (2026-12-09)
+===================
+
+
+- build: general package updates (December 2026) (#51)
+- Claude-Session: https://claude.ai/code/session_014WHsF7CV4dNrxKpd6UusZc
+- Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+
 v0.8.8 (2026-12-06)
 ===================
 
